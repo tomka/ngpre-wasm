@@ -254,16 +254,20 @@ impl NgPreHTTPFetch {
             let mut reader = ngpre::ShardReader::new(&meta, &cache, &spec, &loader, None, None);
 
             let data_key = data_attrs.get_key(zoom_level);
-            let io_chunkdata = reader.get_data(
+            let io_chunkdata = match reader.get_data(
                 &morton_codes,
                 Some(data_key),
                 Some(progress),
                 Some(parallel),
-                Some(!decompress)).await.unwrap();
+                Some(!decompress)).await {
+                Ok(io_chunkdata) => io_chunkdata,
+                // Downloads failed, e.g. because they were canceled.
+                Err(_why) => return Vec::new(),
+            };
 
             let block_data = io_chunkdata.iter().map(|(&morton_code, io_data)| {
-                assert!(io_data.is_some());
-                let (buff, etag) = io_data.as_ref().unwrap();
+                // Chunks that don't exist in the dataset are empty.
+                let (buff, etag) = io_data.as_ref()?;
                 let img_data = decode(&buff);
 
                 let offset_grid_position = gpts[morton_codes.iter().position(|&r| r == morton_code).unwrap()].clone();
@@ -460,7 +464,14 @@ impl DataLoader for HTTPDataLoader {
         for (i, response) in task_results.into_iter().enumerate() {
             let (path, grid_coord) = &tuples[i];
 
-            let res = response.unwrap();
+            // The request failed or was canceled.
+            let Ok(res) = response else {
+                result.insert(
+                    (path.clone(), grid_coord.clone()),
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "Request failed"))
+                );
+                continue;
+            };
             assert!(res.is_instance_of::<Response>());
             let resp: Response = res.dyn_into().unwrap();
 
@@ -529,7 +540,14 @@ impl DataLoader for HTTPDataLoader {
         for (i, response) in task_results.into_iter().enumerate() {
             let (path, byte_start, byte_end) = &tuples[i];
 
-            let res = response.unwrap();
+            // The request failed or was canceled.
+            let Ok(res) = response else {
+                result.insert(
+                    (path.clone(), byte_start.clone(), byte_end.clone()),
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "Request failed"))
+                );
+                continue;
+            };
             assert!(res.is_instance_of::<Response>());
             let resp: Response = res.dyn_into().unwrap();
 
