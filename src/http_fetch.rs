@@ -201,14 +201,17 @@ impl NgPreHTTPFetch {
     {
         let da2 = data_attrs.clone();
 
-        // FIXME: Input should be bounded already
-        let bounded_grid_coords = grid_coords.iter().map(|coords| GridCoord::from_vec(coords.iter().map(|x| *x as u64).collect())).collect();
-
         // TODO: Could be nicer
         let zoom_level = data_attrs.get_scales().iter().position(|s| s.key == path_name).unwrap();
         let voxel_offset = data_attrs.get_voxel_offset(zoom_level);
         let chunk_size = data_attrs.get_block_size(zoom_level);
         let dimensions = data_attrs.get_dimensions(zoom_level);
+
+        // Blocks outside of the dataset don't exist.
+        let grid_coords: Vec<UnboundedGridCoord> = grid_coords.into_iter()
+            .filter(|grid_coord| in_bounds(grid_coord, chunk_size, dimensions))
+            .collect();
+        let bounded_grid_coords = grid_coords.iter().map(|coords| GridCoord::from_vec(coords.iter().map(|x| *x as u64).collect())).collect();
 
         let loader = HTTPDataLoader {};
 
@@ -285,18 +288,7 @@ impl NgPreHTTPFetch {
             let loaded_data = loader.get(
                 self.base_path.to_string(),
                 Some(false),
-                &grid_coords.iter().filter(|grid_coord| {
-                    // Make sure we are in bounds with requested blocks. This method accepts signed inputed, to
-                    // allow catching overflows when data from JavaScript is passed in.
-                    let mut n = 0;
-                    for coord in grid_coord.iter() {
-                        if *coord < 0 || *coord * chunk_size[n] as i64 > dimensions[n] as i64  {
-                            return false;
-                        }
-                        n += 1;
-                    }
-                    return true
-                }).map(|grid_coord| {
+                &grid_coords.iter().map(|grid_coord| {
                     (
                         self.relative_block_path(path_name, &grid_coord, chunk_size, voxel_offset, dimensions),
                         grid_coord.clone()
@@ -406,6 +398,15 @@ impl NgPreHTTPFetch {
     ) -> Box<[JsValue]> {
         NgPrePromiseEtagReader::get_optimized_request_bundles(self, path_name, data_attrs, flattened_grid_coords).await
     }
+}
+
+/// Whether a block is within the dataset. Coordinates are signed, to allow
+/// catching overflows when data from JavaScript is passed in.
+fn in_bounds(grid_coord: &UnboundedGridCoord, chunk_size: &[u32], dimensions: &[u64]) -> bool {
+    grid_coord.len() == dimensions.len() && grid_coord.iter().enumerate().all(|(n, coord)| {
+        *coord >= 0 && (*coord as u64).checked_mul(chunk_size[n] as u64)
+            .map_or(false, |start| start < dimensions[n])
+    })
 }
 
 struct HTTPDataLoader {}
