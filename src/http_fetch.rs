@@ -55,18 +55,31 @@ fn perf_to_system(amt: f64) -> SystemTime {
     UNIX_EPOCH + Duration::new(secs, nanos)
 }
 
+/// Create fetch options from the passed in additional options (if any), the
+/// method and the mode.
+fn make_request_init(request_init: &Option<RequestInit>, method: &str, mode: RequestMode) -> RequestInit {
+    let request_options = RequestInit::new();
+    if let Some(request_init) = request_init {
+        js_sys::Object::assign(&request_options, request_init);
+    }
+    request_options.set_method(method);
+    request_options.set_mode(mode);
+    request_options
+}
+
 #[wasm_bindgen]
 pub struct NgPreHTTPFetch {
     base_path: String,
+    /// Additional fetch options used for all requests of this reader, e.g. an
+    /// `AbortSignal` or a priority hint.
+    request_init: Option<RequestInit>,
 }
 
 impl NgPreHTTPFetch {
     fn fetch(&self, path_name: &str, use_cors: bool, accept: Option<&str>) -> JsFuture {
         utils::set_panic_hook();
-        let request_options = RequestInit::new();
-        request_options.set_method("GET");
         let request_mode = if use_cors { RequestMode::Cors} else { RequestMode::NoCors };
-        request_options.set_mode(request_mode);
+        let request_options = make_request_init(&self.request_init, "GET", request_mode);
 
         let req = Request::new_with_str_and_init(
             &normalize_path(format!("{}/{}", &self.base_path, &path_name)),
@@ -164,7 +177,7 @@ impl NgPreHTTPFetch {
         let decompress = false;
         let parallel = 0;
 
-        let loader = HTTPDataLoader {};
+        let loader = HTTPDataLoader { request_init: self.request_init.clone() };
         let cache = ngpre::CacheService {
             enabled: false,
             data_loader: &loader,
@@ -213,7 +226,7 @@ impl NgPreHTTPFetch {
             .collect();
         let bounded_grid_coords = grid_coords.iter().map(|coords| GridCoord::from_vec(coords.iter().map(|x| *x as u64).collect())).collect();
 
-        let loader = HTTPDataLoader {};
+        let loader = HTTPDataLoader { request_init: self.request_init.clone() };
 
         // Handling sharding is handled here, because
         if data_attrs.is_sharded(zoom_level) {
@@ -323,6 +336,7 @@ impl NgPreHTTPFetch {
 
         let reader = NgPreHTTPFetch {
             base_path: base_path.into(),
+            request_init: None,
         };
 
         let version = NgPreAsyncReader::get_version(&reader).await;
@@ -331,6 +345,19 @@ impl NgPreHTTPFetch {
         };
 
         return Ok(JsValue::from(reader))
+    }
+
+    /// Get a copy of this reader whose requests use the passed in fetch
+    /// options in addition to the defaults. This allows for instance to
+    /// cancel block requests with an `AbortSignal` (`{signal}`) or to give
+    /// the browser a priority hint (`{priority: 'low'}`). Canceled block
+    /// requests return no blocks. The copy is used by the promises of its
+    /// requests, so free it only after they are settled.
+    pub fn with_request_init(&self, request_init: RequestInit) -> NgPreHTTPFetch {
+        NgPreHTTPFetch {
+            base_path: self.base_path.clone(),
+            request_init: Some(request_init),
+        }
     }
 
     pub async fn get_version(&self) -> JsValue {
@@ -409,7 +436,10 @@ fn in_bounds(grid_coord: &UnboundedGridCoord, chunk_size: &[u32], dimensions: &[
     })
 }
 
-struct HTTPDataLoader {}
+struct HTTPDataLoader {
+    /// Additional fetch options for all requests, see `NgPreHTTPFetch`.
+    request_init: Option<RequestInit>,
+}
 
 fn path_join(paths: Vec<&str>) -> Option<String> {
     let mut path = PathBuf::new();
@@ -449,10 +479,8 @@ impl DataLoader for HTTPDataLoader {
         for (path, _grid_coord) in tuples.iter() {
             let full_path = normalize_path(format!("{}/{}", &base_path, &path));
 
-            let request_options = RequestInit::new();
-            request_options.set_method("GET");
             // CORS mode is needed for range requests
-            request_options.set_mode(RequestMode::Cors);
+            let request_options = make_request_init(&self.request_init, "GET", RequestMode::Cors);
 
             let req = Request::new_with_str_and_init(
                 &full_path,
@@ -522,10 +550,8 @@ impl DataLoader for HTTPDataLoader {
             // FIXME: Use more robust joining of paths and delimiter substitution
             let full_path = normalize_path(format!("{}/{}", &base_path, &path));
 
-            let request_options = RequestInit::new();
-            request_options.set_method("GET");
             // CORS mode is needed for range requests.
-            request_options.set_mode(RequestMode::Cors);
+            let request_options = make_request_init(&self.request_init, "GET", RequestMode::Cors);
 
             let req = Request::new_with_str_and_init(
                 &full_path,
@@ -651,9 +677,7 @@ impl NgPreAsyncEtagReader for NgPreHTTPFetch {
         _data_attrs: &DatasetAttributes,
         grid_position: UnboundedGridCoord,
     ) -> Option<String> {
-        let request_options = RequestInit::new();
-        request_options.set_method("HEAD");
-        request_options.set_mode(RequestMode::Cors);
+        let request_options = make_request_init(&self.request_init, "HEAD", RequestMode::Cors);
 
         // TODO: Could be nicer
         let zoom_level = _data_attrs.get_scales().iter().position(|s| s.key == path_name).unwrap();
