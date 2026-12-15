@@ -70,8 +70,8 @@ fn make_request_init(request_init: &Option<RequestInit>, method: &str, mode: Req
 #[wasm_bindgen]
 pub struct NgPreHTTPFetch {
     base_path: String,
-    /// Additional fetch options used for all requests of this reader, e.g. an
-    /// `AbortSignal` or a priority hint.
+    /// Additional fetch options used for all requests of this reader, e.g.
+    /// credentials, an `AbortSignal` or a priority hint.
     request_init: Option<RequestInit>,
 }
 
@@ -331,12 +331,16 @@ impl NgPreHTTPFetch {
 
 #[wasm_bindgen]
 impl NgPreHTTPFetch {
-    pub async fn open(base_path: &str) -> Result<JsValue, JsValue> {
+    /// Open the dataset at the passed in URL. The optional fetch options are
+    /// used for all requests of this reader. For instance
+    /// `{credentials: 'include'}` sends cookies and HTTP authentication to
+    /// servers that need them.
+    pub async fn open(base_path: &str, request_init: Option<RequestInit>) -> Result<JsValue, JsValue> {
         utils::set_panic_hook();
 
         let reader = NgPreHTTPFetch {
             base_path: base_path.into(),
-            request_init: None,
+            request_init,
         };
 
         let version = NgPreAsyncReader::get_version(&reader).await;
@@ -348,15 +352,21 @@ impl NgPreHTTPFetch {
     }
 
     /// Get a copy of this reader whose requests use the passed in fetch
-    /// options in addition to the defaults. This allows for instance to
-    /// cancel block requests with an `AbortSignal` (`{signal}`) or to give
+    /// options in addition to the reader's options. This allows for instance
+    /// to cancel block requests with an `AbortSignal` (`{signal}`) or to give
     /// the browser a priority hint (`{priority: 'low'}`). Canceled block
     /// requests return no blocks. The copy is used by the promises of its
     /// requests, so free it only after they are settled.
     pub fn with_request_init(&self, request_init: RequestInit) -> NgPreHTTPFetch {
+        let merged = js_sys::Object::new();
+        if let Some(defaults) = &self.request_init {
+            js_sys::Object::assign(&merged, defaults);
+        }
+        js_sys::Object::assign(&merged, &request_init);
+
         NgPreHTTPFetch {
             base_path: self.base_path.clone(),
-            request_init: Some(request_init),
+            request_init: Some(merged.unchecked_into()),
         }
     }
 
